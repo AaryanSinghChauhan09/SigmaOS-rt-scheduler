@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-rt-scheduler: rt scheduler component model.
 //!
 //! Real implementation: schedulers, events, validation, deterministic storage.
