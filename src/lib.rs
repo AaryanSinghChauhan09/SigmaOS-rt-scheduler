@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-rt-scheduler — real-time scheduling policy inspector.
 //!
 //! Parses /proc/<pid>/sched for policy/rt_priority, maps policy
