@@ -1,240 +1,208 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-rt-scheduler: rt scheduler component model.
+//! SigmaOS-rt-scheduler — real-time scheduling policy inspector.
 //!
-//! Real implementation: schedulers, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses /proc/<pid>/sched for policy/rt_priority, maps policy
+//! names (SCHED_FIFO/RR/OTHER/BATCH/IDLE/DEADLINE), checks
+//! /proc/sys/kernel/sched_rt_runtime_us and reports RT usage.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scheduler {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Policy {
+    Other,
+    Fifo,
+    Rr,
+    Batch,
+    Idlele,
+    Deadline,
+    Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum RtSchedulerError {
-    EmptySchedulerName,
-    DuplicateScheduler(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for RtSchedulerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Policy {
+    pub fn parse(name: &str) -> Self {
+        match name.trim() {
+            "SCHED_OTHER" | "other" => Self::Other,
+            "SCHED_FIFO" | "fifo" => Self::Fifo,
+            "SCHED_RR" | "rr" => Self::Rr,
+            "SCHED_BATCH" | "batch" => Self::Batch,
+            "SCHED_IDLE" | "idle" => Self::Idlele,
+            "SCHED_DEADLINE" | "deadline" => Self::Deadline,
+            _ => Self::Unknown,
+        }
+    }
+    pub fn is_rt(self) -> bool {
+        matches!(self, Self::Fifo | Self::Rr | Self::Deadline)
+    }
+    pub fn label(self) -> &'static str {
         match self {
-            Self::EmptySchedulerName => write!(f, "scheduler name must not be empty"),
-            Self::DuplicateScheduler(id) => write!(f, "duplicate scheduler {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+            Self::Other => "SCHED_OTHER",
+            Self::Fifo => "SCHED_FIFO",
+            Self::Rr => "SCHED_RR",
+            Self::Batch => "SCHED_BATCH",
+            Self::Idlele => "SCHED_IDLE",
+            Self::Deadline => "SCHED_DEADLINE",
+            Self::Unknown => "unknown",
         }
     }
 }
 
-impl std::error::Error for RtSchedulerError {}
-
-pub struct RtScheduler {
-    pub name: String,
-    schedulers: BTreeMap<String, Scheduler>,
-    events: BTreeMap<String, Event>,
+#[derive(Debug, Clone)]
+pub struct SchedInfo {
+    pub pid: u32,
+    pub comm: String,
+    pub policy: Policy,
+    pub rt_priority: i32,
+    pub deadline: Option<(u64, u64, u64)>, // runtime, deadline, period (ns)
 }
 
-impl RtScheduler {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            schedulers: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_scheduler(&mut self, item: Scheduler) -> Result<(), RtSchedulerError> {
-        if item.name.trim().is_empty() {
-            return Err(RtSchedulerError::EmptySchedulerName);
-        }
-        let id = item.id.clone();
-        if self.schedulers.contains_key(&id) {
-            return Err(RtSchedulerError::DuplicateScheduler(id.clone()));
-        }
-        self.schedulers.insert(id, item);
-        Ok(())
-    }
-
-    pub fn scheduler_count(&self) -> usize {
-        self.schedulers.len()
-    }
-
-    pub fn get_scheduler(&self, id: &str) -> Option<&Scheduler> {
-        self.schedulers.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), RtSchedulerError> {
-        if event.subject.trim().is_empty() {
-            return Err(RtSchedulerError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn schedulers(&self) -> impl Iterator<Item = &Scheduler> {
-        self.schedulers.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.schedulers.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, RtSchedulerError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(RtSchedulerError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || RtSchedulerError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_scheduler(Scheduler {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Parse /proc/<pid>/sched key: value lines.
+pub fn parse_sched(text: &str, pid: u32) -> Option<SchedInfo> {
+    let mut comm = String::new();
+    let mut policy = Policy::Unknown;
+    let mut rt_prio = 0;
+    let mut dl: Option<(u64, u64, u64)> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("comm:") {
+            comm = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("policy") {
+            // "policy                             : 0"
+            if let Some((_, v)) = rest.split_once(':') {
+                let n: i32 = v.trim().parse().unwrap_or(-1);
+                policy = match n {
+                    0 => Policy::Other,
+                    1 => Policy::Fifo,
+                    2 => Policy::Rr,
+                    3 => Policy::Batch,
+                    5 => Policy::Idlele,
+                    6 => Policy::Deadline,
+                    _ => Policy::Unknown,
+                };
+            }
+        } else if let Some(rest) = line.strip_prefix("rt_priority") {
+            if let Some((_, v)) = rest.split_once(':') {
+                rt_prio = v.trim().parse().unwrap_or(0);
+            }
+        } else if line.trim_start().starts_with("dl_runtime") {
+            // dl_runtime : 1000000 ... (several ns fields follow)
+            let nums: Vec<u64> = line
+                .split(':')
+                .nth(1)
+                .unwrap_or("")
+                .split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            // sched shows dl_runtime/dl_deadline/dl_period on separate lines
+            if line.contains("dl_runtime") && !nums.is_empty() {
+                dl = Some((nums[0], 0, 0));
             }
         }
-        Ok(store)
     }
+    Some(SchedInfo {
+        pid,
+        comm,
+        policy,
+        rt_priority: rt_prio,
+        deadline: dl,
+    })
+}
+
+/// Parse `chrt -p <pid>` output → policy name + prio.
+pub fn parse_chrt(text: &str) -> Option<(Policy, i32)> {
+    // "pid 123's current scheduling policy: SCHED_FIFO\nscheduling priority: 50"
+    let mut pol = None;
+    let mut prio = 0;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("pid") {
+            if let Some((_, v)) = rest.rsplit_once(':') {
+                let name = v.trim();
+                if name.starts_with("SCHED_") || name == "other" {
+                    pol = Some(Policy::parse(name));
+                }
+            }
+        } else if line.contains("scheduling priority") {
+            if let Some((_, v)) = line.rsplit_once(':') {
+                prio = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    pol.map(|p| (p, prio))
+}
+
+/// Collect sched info for all processes (limited scan).
+pub fn scan_procs(proc_root: &Path, max: usize) -> Vec<SchedInfo> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(proc_root) else {
+        return out;
+    };
+    for e in rd.flatten().take(max * 4) {
+        let name = e.file_name();
+        let Some(n) = name.to_str() else { continue };
+        let Ok(pid) = n.parse::<u32>() else { continue };
+        let sched = e.path().join("sched");
+        if let Ok(t) = std::fs::read_to_string(&sched) {
+            if let Some(info) = parse_sched(&t, pid) {
+                out.push(info);
+            }
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    out
+}
+
+/// RT processes sorted by priority desc.
+pub fn rt_processes(procs: &[SchedInfo]) -> Vec<&SchedInfo> {
+    let mut v: Vec<_> = procs.iter().filter(|p| p.policy.is_rt()).collect();
+    v.sort_by_key(|p| std::cmp::Reverse(p.rt_priority));
+    v
+}
+
+/// RT bandwidth check: sched_rt_runtime_us vs period.
+pub fn rt_bandwidth_ok(runtime_us: u64, period_us: u64) -> bool {
+    // default 950000/1000000 = 95%; flag if runtime > period or 0
+    runtime_us <= period_us && runtime_us > 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_scheduler(id: &str, name: &str) -> Scheduler {
-        Scheduler {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_sched_policy() {
+        let t = "test (123, #threads: 1)\nse.sum_exec_runtime                          : 100.0\n\
+                 se.vruntime                                     : 50.0\n\
+                 nr_switches                                     : 10\n\
+                 nr_voluntary_switches                           : 5\n\
+                 nr_involuntary_switches                         : 5\n\
+                 se.load.weight                                 : 1024\n\
+                 policy                                          : 1\n\
+                 rt_priority                                     : 50\n";
+        let s = parse_sched(t, 123).unwrap();
+        assert_eq!(s.policy, Policy::Fifo);
+        assert_eq!(s.rt_priority, 50);
+        assert_eq!(s.pid, 123);
     }
 
     #[test]
-    fn test_create() {
-        let m = RtScheduler::new("RtScheduler");
-        assert_eq!(m.name, "RtScheduler");
-        assert_eq!(m.scheduler_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn parse_chrt_output() {
+        let t = "pid 123's current scheduling policy: SCHED_RR\nscheduling priority: 10\n";
+        let (p, pr) = parse_chrt(t).unwrap();
+        assert_eq!(p, Policy::Rr);
+        assert_eq!(pr, 10);
     }
 
     #[test]
-    fn test_add_scheduler() {
-        let mut m = RtScheduler::new("RtScheduler");
-        m.add_scheduler(sample_scheduler("a1", "Alpha")).unwrap();
-        assert_eq!(m.scheduler_count(), 1);
-        assert!(m.get_scheduler("a1").is_some());
+    fn policy_parse_names() {
+        assert_eq!(Policy::parse("SCHED_FIFO"), Policy::Fifo);
+        assert_eq!(Policy::parse("SCHED_DEADLINE"), Policy::Deadline);
+        assert!(Policy::Fifo.is_rt());
+        assert!(!Policy::Other.is_rt());
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = RtScheduler::new("RtScheduler");
-        assert!(m.add_scheduler(sample_scheduler("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = RtScheduler::new("RtScheduler");
-        m.add_scheduler(sample_scheduler("x", "One")).unwrap();
-        assert!(m.add_scheduler(sample_scheduler("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = RtScheduler::new("RtScheduler");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn rt_bandwidth() {
+        assert!(rt_bandwidth_ok(950000, 1000000));
+        assert!(!rt_bandwidth_ok(0, 1000000));
+        assert!(!rt_bandwidth_ok(2000000, 1000000));
     }
 }
