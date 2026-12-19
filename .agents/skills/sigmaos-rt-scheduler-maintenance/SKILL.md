@@ -1,6 +1,6 @@
 ---
 name: sigmaos-rt-scheduler-maintenance
-description: Maintain SigmaOS-rt-scheduler (system): rt scheduler component
+description: "Maintain SigmaOS-rt-scheduler (system): rt scheduler component"
 ---
 
 # SigmaOS-rt-scheduler Maintenance & Parity Skill
