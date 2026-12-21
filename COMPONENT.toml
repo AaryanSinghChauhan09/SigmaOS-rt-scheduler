@@ -7,7 +7,7 @@ description = "real-time scheduling policy inspector"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-rt-scheduler"]
 depends_on = []
 
 [maturity]
