@@ -4,7 +4,7 @@ rt scheduler component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-rt-scheduler`
 - **Maturity:** Implemented
 - **Language:** rust
 
