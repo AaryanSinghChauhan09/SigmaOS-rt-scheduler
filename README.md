@@ -1,6 +1,6 @@
 # SigmaOS-rt-scheduler
 
-- **Description:** rt scheduler component
+- **Description:** real-time scheduling policy inspector
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~309 non-empty LOC
 - **Tests:** `tests/` present
